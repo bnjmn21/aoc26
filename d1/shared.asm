@@ -1,8 +1,27 @@
+global str_print
+global str_append_u64
+global str_append_char
+global str_find_char
+global str_try_parse_u64
+global str_parse_u64
+global exit
+global panic
+global memcpy
+global memcpy_reverse
+global memzero
+global file_open_read
+global file_read
+global file_close
+global bytevec_new
+global bytevec_resize_larger
+global bytevec_grow
+global bytevec_free
+global insert_sorted_descending
+global insert_sorted_ascending
+
 section .data
 	str_append_char_err_msg db "Unable to append char, ran out of string capacity", 10
 	str_append_char_err_len equ $ - str_append_char_err_msg
-	no_file_provided_err_msg db "No file name provided", 10
-	no_file_provided_err_len equ $ - no_file_provided_err_msg
 	file_not_found_msg db "File not found", 10
 	file_not_found_len equ $ - file_not_found_msg
 	file_read_err_msg db "Failed to read file", 10
@@ -17,19 +36,12 @@ section .data
 	str_parse_u64_err_len equ $ - str_parse_u64_err_msg
 
 section .text
-	global _start
 
 ; == ABI ==
 ; Return: RAX
 ; Args: RDI, RSI, RDX, RCX, R8, R9
 ; Caller-saved: R10, R11
 ; Callee-saved: RBX, RBP, R12..R15
-
-; == CONVENTIONS ==
-; strings are not null-termined.
-; instead the length is always in a seperate register.
-
-
 
 ; Prints a string to stdout.
 ; RDI: in str ptr
@@ -189,20 +201,6 @@ str_parse_u64_err:
 	mov rsi, str_parse_u64_err_len
 	call panic
 
-; Gets the length of a c string (null terminated string).
-; RDI: in cstr ptr
-; RAX: out str len
-cstr_len:
-	xor rax, rax
-cstr_len_loop:
-	cmp byte [rdi], 0
-	jz cstr_len_end
-	inc rax
-	inc rdi
-	jmp cstr_len_loop
-cstr_len_end:
-	ret
-
 ; Exits the program.
 ; RDI: in error code
 exit:
@@ -217,7 +215,8 @@ panic:
 	mov rdi, 1
 	call exit
 
-; Copies some memory
+; Copies some memory. The source and target regions must
+; be nonoverlapping, or `dst addr` must be lower than `src addr`.
 ; RDI: in dst addr
 ; RSI: in src addr
 ; RDX: in len
@@ -231,6 +230,22 @@ memcpy_loop:
 	inc rcx
 	jmp memcpy_loop
 memcpy_end:
+	ret
+
+; Copies some memory. The source and target regions must
+; be nonoverlapping, or `dst addr` must be higher than `src addr`.
+; RDI: in dst addr
+; RSI: in src addr
+; RDX: in len
+memcpy_reverse:
+memcpy_reverse_loop:
+	cmp rdx, 0
+	jz memcpy_reverse_end
+	dec rdx
+	mov r8, [rsi + rdx]
+	mov [rdi + rdx], r8
+	jmp memcpy_reverse_loop
+memcpy_reverse_end:
 	ret
 
 ; Fills some memory with zeros
@@ -322,40 +337,6 @@ bytevec_new_err:
 	mov rsi, out_of_mem_len
 	call panic
 
-; Adds some bytes to a bytevec
-; RDI: in bytevec ptr
-; RSI: in data ptr
-; RDX: in data len
-; RAX: out new bytevec ptr
-bytevec_extend:
-	mov rcx, [rdi - 16]
-	add rcx, rdx
-bytevec_extend_loop:
-	cmp [rdi - 8], rcx
-	jge bytevec_extend_end
-	push rdi
-	push rsi
-	push rdx
-	push rcx
-	call bytevec_grow
-	pop rcx
-	pop rdx
-	pop rsi
-	pop rdi
-	mov rdi, rax
-	jmp bytevec_extend_loop
-bytevec_extend_end:
-	push rdi
-	push rdx
-	mov rcx, [rdi - 16]
-	add rcx, rdi
-	mov rdi, rcx
-	call memcpy
-	pop rdx
-	pop rax
-	add [rax - 16], rdx
-	ret
-
 ; Resizes the vector to a larger size than before.
 ; New bytes are filled with zeros. If the bytevec is already
 ; `target size` or larger, nothing happens.
@@ -433,124 +414,80 @@ bytevec_free_err:
 	mov rdi, bytevec_free_err_len
 	call panic
 
-_start:
-	; load argc
-	mov rdi, [rsp]
-	cmp rdi, 1
-	jle no_file_provided
+; Inserts a `(u64, u64)` tuple into a
+; sorted `(u64, u64)` array, such that the array
+; stays sorted in descending order by the 2nd item
+; of each tuple. The overflowing element will be discarded.
+; RDI: in array ptr
+; RSI: in array length (element count)
+; RDX: in tuple item 1
+; RCX: in tuple item 2
+insert_sorted_descending:
+	xor r8, r8
+	shl rsi, 4
+insert_sorted_descending_loop:
+	cmp r8, rsi
+	jz insert_sorted_descending_no_insert
+	cmp [rdi + r8 + 8], rcx
+	jl insert_sorted_descending_insert
+	add r8, 16
+	jmp insert_sorted_descending_loop
+insert_sorted_descending_insert:
+	; r8: byte offset where element should be inserted
+	push rdi
+	push rdx
+	push rcx
+	push r8
+	lea rdx, [rsi - 16] ; len: rsi - 16 - r8
+	sub rdx, r8
+	lea rsi, [rdi + r8] ; src addr: array ptr + r8
+	lea rdi, [rsi + 16] ; dst addr: src addr + 16
+	call memcpy_reverse
+	pop r8
+	pop rcx
+	pop rdx
+	pop rdi
+	mov [rdi + r8], rdx
+	mov [rdi + r8 + 8], rcx
+	ret
+insert_sorted_descending_no_insert:
+	ret
 
-	; open file
-	mov rdi, [rsp + 16]
-	call file_open_read
-	mov r12, rax
-
-	; alloc counts
-	mov rdi, 128
-	call bytevec_new
-	mov r13, rax
-
-	sub rsp, 1024 ; file data
-
-	xor r15, r15 ; file read offset
-	
-	; REGISTERS:
-	; R12: file descriptor
-	; R13: count bytevec
-	; RSP: file read buffer (1024)
-	; R14: current number offset
-	; R15: file read offset
-
-_start_fileread_loop:
-	xor r14, r14
-
-	; read file
-	mov rdi, r12
-	lea rsi, [rsp, r15]
-	mov rdx, 1024
-	sub rdx, r15
-	call file_read
-	add r15, rax
-	cmp r15, 0
-	jz _start_fileread_loop_end
-	; R15: file amount read
-
-_start_number_loop:
-	cmp r14, r15
-	jz _start_number_loop_end
-
-	lea rdi, [rsp + r14]
-	mov rsi, r15
-	sub rsi, r14
-	mov rdx, 10
-	call str_find_char
-	cmp rax, -1
-	jz _start_number_loop_end
-	mov rbx, rax ; RBX: current line length
-	push rbx
-	sub rsp, 8
-
-	lea rdi, [rsp + r14 + 16]
-	mov rsi, rax
-	call str_parse_u64
-	mov rbx, rax ; RBX: parsed number
-	
-	mov rdi, r13
-	lea rsi, [rbx * 8 + 8]
-	call bytevec_resize_larger
-	mov r13, rax
-
-	inc qword [r13 + rbx * 8]
-
-	add rsp, 8
-	pop rbx ; RBX: current line length
-	add r14, rbx
-	cmp r14, r15
-	jz _start_number_loop_end
-	inc r14
-	jmp _start_number_loop
-
-_start_number_loop_end:
-	mov rdx, r15
-	sub rdx, r14
-	mov r15, rdx ; R15: file read offset
-	mov rdi, rsp
-	lea rsi, [rsp + r14]
-	call memcpy
-	jmp _start_fileread_loop
-
-_start_fileread_loop_end:
-	xor r14, r14 ; R14: iteration index
-_start_output_loop:
-	cmp [r13 - 16], r14
-	jle _start_output_end
-	sub rsp, 24
-	mov rdi, rsp
-	xor rsi, rsi
-	mov rdx, 24
-	mov rcx, [r13 + r14]
-	call str_append_u64
-	mov rdi, rsp
-	mov rdx, 24
-	mov rcx, 10
-	call str_append_char
-	mov rdi, rsp
-	call str_print
-	add rsp, 24
-	add r14, 8
-	jmp _start_output_loop
-
-_start_output_end:
-	add rsp, 1024 ; file dealloc data
-
-	mov rdi, r13
-	call bytevec_free
-	mov rdi, r12
-	call file_close
-
-	xor rdi, rdi
-	call exit
-
-no_file_provided:
-	mov rdi, no_file_provided_err_msg
-	mov rsi, no_file_provided_err_len
-	call panic
+; Inserts a `(u64, u64)` tuple into a
+; sorted `(u64, u64)` array, such that the array
+; stays sorted in ascending order by the 2nd item
+; of each tuple. The overflowing element will be discarded.
+; RDI: in array ptr
+; RSI: in array length (element count)
+; RDX: in tuple item 1
+; RCX: in tuple item 2
+insert_sorted_ascending:
+	xor r8, r8
+	shl rsi, 4
+insert_sorted_ascending_loop:
+	cmp r8, rsi
+	jz insert_sorted_ascending_no_insert
+	cmp [rdi + r8 + 8], rcx
+	jg insert_sorted_ascending_insert
+	add r8, 16
+	jmp insert_sorted_ascending_loop
+insert_sorted_ascending_insert:
+	; r8: byte offset where element should be inserted
+	push rdi
+	push rdx
+	push rcx
+	push r8
+	lea rdx, [rsi - 16] ; len: rsi - 16 - r8
+	sub rdx, r8
+	lea rsi, [rdi + r8] ; src addr: array ptr + r8
+	lea rdi, [rsi + 16] ; dst addr: src addr + 16
+	call memcpy_reverse
+	pop r8
+	pop rcx
+	pop rdx
+	pop rdi
+	mov [rdi + r8], rdx
+	mov [rdi + r8 + 8], rcx
+	ret
+insert_sorted_ascending_no_insert:
+	ret
