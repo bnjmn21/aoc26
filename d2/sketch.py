@@ -17,6 +17,6 @@ def a():
         ci += 6
         pos += ci
         pos6 = pos6x
-    print(pos)
+        print(ci, pos)
 
 a()

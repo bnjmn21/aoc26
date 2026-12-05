@@ -10,4 +10,4 @@ System requirements: `nasm`, `binutils`
 
 ## Day 2 - Brainfuck
 
-Uses a rust-based interpreter at `d2/interpreter`
+Uses a custom python interpreter at `d2/interpreter.py`
