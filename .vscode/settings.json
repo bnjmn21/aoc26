@@ -1,5 +1,0 @@
-{
-    "rust-analyzer.linkedProjects": [
-        "d2/interpreter/Cargo.toml"
-    ]
-}
