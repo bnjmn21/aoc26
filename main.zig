@@ -1,0 +1,69 @@
+const std = @import("std");
+const shared = @import("src/shared.zig");
+const Ctx = shared.Ctx;
+const d1 = @import("src/d1.zig");
+const d2 = @import("src/d2.zig");
+const d3 = @import("src/d3.zig");
+const d4 = @import("src/d4.zig");
+const d5 = @import("src/d5.zig");
+const d6 = @import("src/d6.zig");
+
+pub fn main(init: std.process.Init) !u8 {
+    var args = try init.minimal.args.iterateAllocator(init.gpa);
+    defer args.deinit();
+    _ = args.next();
+    const task = args.next() orelse {
+        std.debug.print("Please specify a task such as `1a`.\n", .{});
+        return 1;
+    };
+    const filename = args.next() orelse {
+        std.debug.print("Please specify a filename as input.", .{});
+        return 1;
+    };
+    const file = try std.Io.Dir.cwd().openFile(init.io, filename, .{ .mode = .read_only });
+    defer file.close(init.io);
+    var read_buf: [4096]u8 = undefined;
+    var reader = file.reader(init.io, &read_buf);
+    const input = try reader.interface.allocRemaining(init.gpa, .unlimited);
+    defer init.gpa.free(input);
+
+    const tasks = .{
+        .@"1a" = d1.d1a,
+        .@"1b" = d1.d1b,
+        .@"2a" = d2.d2a,
+        .@"2b" = d2.d2b,
+        .@"3a" = d3.d3a,
+        .@"3b" = d3.d3b,
+        .@"4a" = d4.d4a,
+        .@"4b" = d4.d4b,
+        .@"5a" = d5.d5a,
+        .@"5b" = d5.d5b,
+        .@"6a" = d6.d6a,
+    };
+    return try run_task(
+        &.{ .gpa = init.gpa, .input = input },
+        task,
+        tasks,
+    );
+}
+
+fn run_task(ctx: Ctx, task: [:0]const u8, tasks: anytype) anyerror!u8 {
+    const tasksInfo = @typeInfo(@TypeOf(tasks));
+    const structInfo = tasksInfo.@"struct";
+    comptime {
+        for (structInfo.field_types) |ty| {
+            if (ty != fn (ctx: Ctx) anyerror!u64) {
+                @compileError(std.fmt.comptimePrint("Invalid type {any}", .{ty}));
+            }
+        }
+    }
+    inline for (structInfo.field_names) |name| {
+        if (std.mem.eql(u8, task, name)) {
+            const result = try @field(tasks, name)(ctx);
+            std.debug.print("{d}", .{result});
+            return 0;
+        }
+    }
+    std.debug.print("Task: `{s}` not found.\n", .{task});
+    return 1;
+}
