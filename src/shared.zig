@@ -9,6 +9,15 @@ pub fn expectTask(task: fn (Ctx) anyerror!u64, expected: u64, input: []const u8)
     try std.testing.expectEqual(expected, task(&.{ .gpa = std.testing.allocator, .input = input }));
 }
 
+pub fn expectTaskStr(task: fn (Ctx) anyerror![]u8, expected: []const u8, input: []const u8) !void {
+    const result = try task(&.{ .gpa = std.testing.allocator, .input = input });
+    defer std.testing.allocator.free(result);
+    std.testing.expect(std.mem.eql(u8, expected, result)) catch {
+        std.debug.print("Expected: `{s}`, got: `{s}`\n", .{ expected, result });
+        return error.TestUnexpectedResult;
+    };
+}
+
 pub fn removeOwned(input: []const u8, gpa: std.mem.Allocator, remove: []const u8) ![]u8 {
     var output = try gpa.alloc(u8, input.len);
     var i: usize = 0;

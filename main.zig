@@ -39,6 +39,7 @@ pub fn main(init: std.process.Init) !u8 {
         .@"5a" = d5.d5a,
         .@"5b" = d5.d5b,
         .@"6a" = d6.d6a,
+        .@"6b" = d6.d6b,
     };
     return try run_task(
         &.{ .gpa = init.gpa, .input = input },
@@ -50,17 +51,20 @@ pub fn main(init: std.process.Init) !u8 {
 fn run_task(ctx: Ctx, task: [:0]const u8, tasks: anytype) anyerror!u8 {
     const tasksInfo = @typeInfo(@TypeOf(tasks));
     const structInfo = tasksInfo.@"struct";
-    comptime {
-        for (structInfo.field_types) |ty| {
-            if (ty != fn (ctx: Ctx) anyerror!u64) {
-                @compileError(std.fmt.comptimePrint("Invalid type {any}", .{ty}));
-            }
+    inline for (0..structInfo.field_names.len) |i| {
+        const name = structInfo.field_names[i];
+        const Ty = structInfo.field_types[i];
+        if (Ty != fn (ctx: Ctx) anyerror!u64 and Ty != @TypeOf(d6.d6b)) {
+            @compileError(std.fmt.comptimePrint("Invalid type {any}", .{Ty}));
         }
-    }
-    inline for (structInfo.field_names) |name| {
         if (std.mem.eql(u8, task, name)) {
             const result = try @field(tasks, name)(ctx);
-            std.debug.print("{d}", .{result});
+            if (Ty == fn (ctx: Ctx) anyerror!u64) {
+                std.debug.print("{d}", .{result});
+            } else if (Ty == @TypeOf(d6.d6b)) {
+                std.debug.print("{s}", .{result});
+                ctx.gpa.free(result);
+            }
             return 0;
         }
     }

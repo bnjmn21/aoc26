@@ -55,6 +55,21 @@ pub fn d6a(ctx: shared.Ctx) anyerror!u64 {
     return current_i;
 }
 
+pub fn d6b(ctx: shared.Ctx) anyerror![]u8 {
+    return d6b_main(ctx, [2]i32{ 47, 30 }, [2]i32{ 29, 59 }, [2]i32{ 56, 35 }, 2026);
+}
+
+fn d6b_main(ctx: shared.Ctx, pos1: [2]i32, pos2: [2]i32, pos3: [2]i32, target_id: usize) anyerror![]u8 {
+    var graph, const node_count = try parseInput(ctx);
+    defer graph.deinit(ctx.gpa);
+    _ = pos1;
+    _ = pos2;
+    _ = pos3;
+    _ = target_id;
+    _ = node_count;
+    return ctx.gpa.dupe(u8, "Hello, world!");
+}
+
 fn findCorner(graph: *const Graph) !usize {
     for (graph.inner.items, 0..) |node, i| {
         if (Graph.numConnections(&node) == 2) {
@@ -130,6 +145,22 @@ const Graph = struct {
 
 test "d6a" {
     try shared.expectTask(d6a, 6,
+        \\7-8
+        \\6-9,8
+        \\1-4,6
+        \\5-7,6,2
+        \\9-2,4
+        \\3-1
+        \\8-3
+    );
+}
+
+fn d6b_test(ctx: shared.Ctx) anyerror![]u8 {
+    return d6b_main(ctx, [2]i32{ 11, 20 }, [2]i32{ 10, 22 }, [2]i32{ 12, 20 }, 7);
+}
+
+test "d6b" {
+    try shared.expectTaskStr(d6b_test, "12,22",
         \\7-8
         \\6-9,8
         \\1-4,6
