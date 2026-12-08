@@ -7,6 +7,7 @@ const d3 = @import("src/d3.zig");
 const d4 = @import("src/d4.zig");
 const d5 = @import("src/d5.zig");
 const d6 = @import("src/d6.zig");
+const d7 = @import("src/d7.zig");
 
 pub fn main(init: std.process.Init) !u8 {
     var args = try init.minimal.args.iterateAllocator(init.gpa);

@@ -34,20 +34,7 @@ pub fn d6a(ctx: shared.Ctx) anyerror!u64 {
         if (b == Graph.no_connection) {
             return error.InvalidGraph;
         }
-        var i = Graph.no_connection;
-        for (graph.inner.items[a]) |a_conn| {
-            if (a_conn == current_i or a_conn == Graph.no_connection) {
-                continue;
-            }
-            if (std.mem.findScalar(usize, &graph.inner.items[b], a_conn) != null) {
-                i = a_conn;
-                break;
-            }
-        }
-        if (i == Graph.no_connection) {
-            return error.InvalidGraph;
-        }
-        current_i = i;
+        current_i = try graph.sharedConnection(a, b, current_i);
         prev_a = a;
         prev_b = b;
     }
@@ -69,6 +56,99 @@ fn d6b_main(ctx: shared.Ctx, pos1: [2]i32, pos2: [2]i32, pos3: [2]i32, target_id
     _ = node_count;
     return ctx.gpa.dupe(u8, "Hello, world!");
 }
+
+fn generateCoordinates(graph: *const Graph, gpa: std.mem.Allocator) ![][2]i32 {
+    var coordinates = try gpa.alloc([2]i32, graph.inner.items.len);
+    errdefer gpa.free(coordinates);
+    @memset(coordinates, @splat(unset_coord));
+    const first = try findCorner(graph);
+    const first_conns = graph.inner.items[first];
+    coordinates[first] = [2]i32{ 0, 0 };
+
+    try discoverEdge(.x, graph, coordinates, first_conns[0]);
+    try discoverEdge(.y, graph, coordinates, first_conns[1]);
+
+    var queue = try std.ArrayList(usize).initCapacity(gpa, 10);
+    defer queue.deinit(gpa);
+    try queue.append(gpa, Graph.sharedConnection(
+        graph,
+        first_conns[0],
+        first_conns[1],
+        first,
+    ));
+
+    while (queue.pop()) |i| {
+        const conns = graph.inner.items[i];
+        for (conns) |conn| {
+            if (coordinates[conn][0] == unset_coord) {
+                continue;
+            }
+            const subconns = graph.inner.items[conn];
+            var a: usize = Graph.no_connection;
+            var b: usize = Graph.no_connection;
+            for (subconns) |sc| {
+                if ()
+            }
+        }
+    }
+
+
+    // coordinates[first_conns[0]] = [2]i32{ 1, 0 };
+    // try queue.append(gpa, .{
+    //    .node = first_conns[0],
+    //    .direction = .x,
+    //    .prev = first,
+    // });
+    // coordinates[first_conns[1]] = [2]i32{ 0, 1 };
+    return coordinates;
+}
+
+fn discoverEdge(comptime dir: Direction, graph: *const Graph, coordinates: [][2]i32, start: usize) !void {
+    var prev = Graph.no_connection;
+    var current = start;
+    var pos: usize = 1;
+    while (true) {
+        switch (dir) {
+            .x => coordinates[current] = [2]i32{ pos, 0 },
+            .y => coordinates[current] = [2]i32{ 0, pos },
+        }
+        const conns = graph.inner.items[current];
+        if (Graph.numConnections(conns) == 2) {
+            break;
+        } else if (Graph.numConnections(conns) != 3) {
+            return error.InvalidGraph;
+        }
+        var match = false;
+        for (conns) |conn| {
+            const conn_conns = Graph.numConnections(graph.inner.items[conn]);
+            if (conn != prev and (conn_conns == 2 or conn_conns == 3)) {
+                prev = current;
+                current = conn;
+                match = true;
+                break;
+            }
+        }
+        if (!match) {
+            return error.InvalidGraph;
+        }
+
+        pos += 1;
+        if (pos == 10000) {
+            return error.InvalidGraph;
+        }
+    }
+}
+
+const unset_coord: i32 = std.math.maxInt(i32);
+const QueueItem = struct {
+    node: usize,
+    direction: Direction,
+    prev: usize,
+};
+const Direction = enum {
+    x,
+    y,
+};
 
 fn findCorner(graph: *const Graph) !usize {
     for (graph.inner.items, 0..) |node, i| {
@@ -140,6 +220,23 @@ const Graph = struct {
 
     pub fn exists(graph: *const Graph, node: usize) bool {
         return graph.inner.items.len > node and graph.inner.items[node][0] != no_connection;
+    }
+
+    pub fn sharedConnection(graph: *const Graph, a: usize, b: usize, exclude: usize) !usize {
+        var result = Graph.no_connection;
+        for (graph.inner.items[a]) |a_conn| {
+            if (a_conn == exclude or a_conn == Graph.no_connection) {
+                continue;
+            }
+            if (std.mem.findScalar(usize, &graph.inner.items[b], a_conn) != null) {
+                result = a_conn;
+                break;
+            }
+        }
+        if (result == Graph.no_connection) {
+            return error.NoSharedNeighbour;
+        }
+        return result;
     }
 };
 
