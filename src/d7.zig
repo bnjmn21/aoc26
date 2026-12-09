@@ -13,18 +13,6 @@ pub fn d7a(ctx: shared.Ctx) anyerror![]u8 {
     return ctx.gpa.print("{any},{any}", .{ shovel[0], shovel[1] });
 }
 
-pub fn d7b(ctx: shared.Ctx) anyerror![]u8 {
-    var names, var instrs = try parseInput(ctx);
-    defer names.deinit();
-    defer instrs.deinit(ctx.gpa);
-    const positions = try ctx.gpa.alloc(Vec2, instrs.items.len);
-    defer ctx.gpa.free(positions);
-    @memset(positions, @splat(unset_position));
-    const shovel_id = names.get("X") orelse return error.PositionNotFound;
-    const shovel = try find_position(instrs.items, positions, shovel_id);
-    return ctx.gpa.print("{any},{any}", .{ shovel[0], shovel[1] });
-}
-
 pub fn find_position(instrs: []const Instr, positions: []Vec2, to_resolve: usize) !Vec2 {
     if (positions[to_resolve][0] != unset_position) {
         return positions[to_resolve];
@@ -51,13 +39,7 @@ pub fn find_position(instrs: []const Instr, positions: []Vec2, to_resolve: usize
     }
 }
 
-const Equation = struct {
-    result: Vec2,
-    terms: [3]Term,
-};
-const Term = struct { factor: i32, variable: usize };
-
-pub fn parseInput(ctx: shared.Ctx) !struct { std.StringHashMap(usize), std.ArrayList(Instr) } {
+fn parseInput(ctx: shared.Ctx) !struct { std.StringHashMap(usize), std.ArrayList(Instr) } {
     var names = std.StringHashMap(usize).init(ctx.gpa);
     errdefer names.deinit();
     var instrs = try std.ArrayList(Instr).initCapacity(ctx.gpa, 10);
@@ -106,6 +88,40 @@ const Instr = union(enum) {
     mid: struct { usize, usize },
 };
 
+pub fn d7b(ctx: shared.Ctx) anyerror![]u8 {
+    var names, var instrs = try parseInput(ctx);
+    defer names.deinit();
+    defer instrs.deinit(ctx.gpa);
+    const positions = try ctx.gpa.alloc(Vec2, instrs.items.len);
+    defer ctx.gpa.free(positions);
+    @memset(positions, @splat(unset_position));
+    const shovel_id = names.get("X") orelse return error.PositionNotFound;
+    const shovel = try find_position(instrs.items, positions, shovel_id);
+    return ctx.gpa.print("{any},{any}", .{ shovel[0], shovel[1] });
+}
+
+const no_relations: []usize = {};
+
+const AdvancedInput = struct {
+    names: std.StringHashMap(usize),
+    alloc: std.heap.ArenaAllocator,
+    instrs: [][]AdvancedInstr,
+};
+
+const AdvancedInstr = union(enum) {
+    abs: struct { name: usize, pos: Vec2 },
+    rel: struct { dst: usize, rel: Vec2, src: usize },
+    mid: struct { dst: usize, a: usize, b: usize },
+};
+
+fn parseInputAdvanced(ctx: shared.Ctx) !AdvancedInput {
+    const arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    const allocator = arena.allocator();
+    const relations = try std.ArrayList([]AdvancedInstr).initCapacity(ctx.gpa, 10);
+    @memset(relations, no_relations);
+    var lines = std.mem.tokenizeAny(u8, ctx.input, "\r\n");
+}
+
 fn getOrInsertName(names: *std.StringHashMap(usize), name: []const u8, new_id: usize) !usize {
     const existing = try names.getOrPut(name);
     if (existing.found_existing) {
@@ -145,5 +161,10 @@ test "d7b" {
         \\A is +10,+10 from Y
         \\C is +10,+12 from Y
         \\C is +0,+0 from X
+    );
+    try shared.expectTaskStr(d7b, "4,0",
+        \\A is at 0,0
+        \\B is at 2,0
+        \\B is between A and X
     );
 }

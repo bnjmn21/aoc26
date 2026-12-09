@@ -3,26 +3,31 @@ const shared = @import("shared.zig");
 
 pub fn d8a(ctx: shared.Ctx) anyerror![]u8 {
     const input = try parseInput(ctx);
-    var state = try ctx.gpa.alloc(u8, input.pw_start + input.pw_length - 1);
-    defer ctx.gpa.free(state);
-    @memcpy(state[0..input.seed.len], input.seed);
-    var len = input.seed.len;
-    var n: usize = 0;
-    while (len <= state.len) {
-        const cutoff = if (len + n + 1 > state.len) (len + n + 1) - state.len else 0;
-        const src_start = n + cutoff;
-        const src_end = n + n + 1;
-        const dst_start = len;
-        var rev_iter = std.mem.reverseIterator(state[src_start..src_end]);
-        var i = dst_start;
-        while (rev_iter.next()) |val| {
-            state[i] = val;
-            i += 1;
-        }
-        len += n + 1;
-        n += 1;
+    var output = try ctx.gpa.alloc(u8, input.pw_length);
+    for (0..input.pw_length) |i| {
+        output[i] = computeCharacter(input.seed, @as(u64, input.pw_start + i - 1));
     }
-    return ctx.gpa.dupe(u8, state[(input.pw_start - 1)..]);
+    return output;
+}
+
+pub fn d8b(ctx: shared.Ctx) anyerror![]u8 {
+    const input = try parseInput(ctx);
+    var output = try ctx.gpa.alloc(u8, input.pw_length);
+    for (0..input.pw_length) |i| {
+        output[i] = computeCharacter(input.seed, @as(u64, input.pw_start + i - 1) + 100000000000000);
+    }
+    return output;
+}
+
+fn computeCharacter(seed: []const u8, target: u64) u8 {
+    var pos = target;
+    while (pos >= seed.len) {
+        const n: u64 = @divFloor(1 + std.math.sqrt(1 + 8 * (pos - seed.len)), 2) - 1;
+        const src_start = n;
+        const dst_end_incl: u64 = seed.len + @divExact(n * n + n, 2) + n;
+        pos = (dst_end_incl - pos) + src_start;
+    }
+    return seed[pos];
 }
 
 const Input = struct {
@@ -48,6 +53,14 @@ fn parseInput(ctx: shared.Ctx) !Input {
 
 test "d8a" {
     try shared.expectTaskStr(d8a, "dceacbed",
+        \\Seed: abcde
+        \\Password start: 60
+        \\Password length: 8
+    );
+}
+
+test "d8b" {
+    try shared.expectTaskStr(d8b, "edebcaac",
         \\Seed: abcde
         \\Password start: 60
         \\Password length: 8
