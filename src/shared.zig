@@ -12,10 +12,10 @@ pub fn expectTask(task: fn (Ctx) anyerror!u64, expected: u64, input: []const u8)
 pub fn expectTaskStr(task: fn (Ctx) anyerror![]u8, expected: []const u8, input: []const u8) !void {
     const result = try task(&.{ .gpa = std.testing.allocator, .input = input });
     defer std.testing.allocator.free(result);
-    std.testing.expect(std.mem.eql(u8, expected, result)) catch {
+    if (!std.mem.eql(u8, expected, result)) {
         std.debug.print("Expected: `{s}`, got: `{s}`\n", .{ expected, result });
         return error.TestUnexpectedResult;
-    };
+    }
 }
 
 pub fn removeOwned(input: []const u8, gpa: std.mem.Allocator, remove: []const u8) ![]u8 {
@@ -37,6 +37,12 @@ pub fn countIter(iter: anytype) usize {
         count += 1;
     }
     return count;
+}
+
+pub inline fn expandSizeToContain(comptime T: type, default: T, array: *std.ArrayList(T), gpa: std.mem.Allocator, i: usize) !void {
+    if (i >= array.items.len) {
+        try array.appendNTimes(gpa, default, i - array.items.len + 1);
+    }
 }
 
 pub const BitArray = struct {
