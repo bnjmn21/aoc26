@@ -9,6 +9,7 @@ const d5 = @import("src/d5.zig");
 const d6 = @import("src/d6.zig");
 const d7 = @import("src/d7.zig");
 const d8 = @import("src/d8.zig");
+const d9 = @import("src/d9.zig");
 
 pub fn main(init: std.process.Init) !u8 {
     var args = try init.minimal.args.iterateAllocator(init.gpa);
@@ -66,9 +67,9 @@ fn run_task(ctx: Ctx, task: [:0]const u8, tasks: anytype) anyerror!u8 {
         if (std.mem.eql(u8, task, name)) {
             const result = try @field(tasks, name)(ctx);
             if (Ty == fn (ctx: Ctx) anyerror!u64) {
-                std.debug.print("{d}", .{result});
+                std.debug.print("{d}\n", .{result});
             } else if (Ty == @TypeOf(d6.d6b)) {
-                std.debug.print("{s}", .{result});
+                std.debug.print("{s}\n", .{result});
                 ctx.gpa.free(result);
             }
             return 0;

@@ -89,88 +89,152 @@ const Instr = union(enum) {
 };
 
 pub fn d7b(ctx: shared.Ctx) anyerror![]u8 {
-    var names, var instrs, var positions = try parseInputB(ctx);
+    var names, var instrs = try parseInputB(ctx);
     defer names.deinit();
-    defer deinitInstrs(&instrs, ctx.gpa);
-    defer positions.deinit(ctx.gpa);
+    defer instrs.deinit(ctx.gpa);
 
-    for (positions.items, 0..) |pos, i| {
-        if (pos[0] != unset_position) {
-            try propagate(&instrs, positions.items, i);
-        }
-    }
+    var equations = try ctx.gpa.alloc(Equation, instrs.items.len);
+    defer ctx.gpa.free(equations);
+    var terms_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer terms_arena.deinit();
+    const terms_alloc = terms_arena.allocator();
 
+    // we put X as the last variable so that it gets solved by gaussian elimination
     const x_id = names.get("X") orelse return error.PositionNotFound;
-    const x_pos = positions.items[x_id];
-    if (x_pos[0] == unset_position) {
-        return error.Underdetermined;
-    }
-    return ctx.gpa.print("{any},{any}", .{ x_pos[0], x_pos[1] });
-}
-
-fn propagate(instrs: *const InstrsB, positions: []Vec2, to_propagate: usize) error{Overdetermined}!void {
-    std.debug.assert(positions[to_propagate][0] != unset_position);
-    const this_pos = positions[to_propagate];
-    for (instrs.items[to_propagate].items) |instr| {
+    const last_id = @as(usize, @intCast(names.count())) - 1;
+    for (instrs.items, 0..) |instr, i| {
         switch (instr) {
+            .abs => |abs| {
+                var terms = try terms_alloc.alloc(Term, 1);
+                terms[0] = .{
+                    .factor = 1,
+                    .variable = remap_id(abs.v, x_id, last_id),
+                };
+                equations[i] = Equation.new(terms, abs.pos);
+            },
             .rel => |rel| {
-                try setOrCheckAndPropagate(instrs, positions, rel.@"1", this_pos - rel.@"0");
+                var terms = try terms_alloc.alloc(Term, 2);
+                terms[0] = .{
+                    .factor = 1,
+                    .variable = remap_id(rel.to, x_id, last_id),
+                };
+                terms[1] = .{
+                    .factor = -1,
+                    .variable = remap_id(rel.from, x_id, last_id),
+                };
+                equations[i] = Equation.new(terms, rel.offset);
             },
             .mid => |mid| {
-                if (positions[mid.@"1"][0] != unset_position) {
-                    const pos = this_pos - positions[mid.@"1"] + this_pos;
-                    try setOrCheckAndPropagate(instrs, positions, mid.@"0", pos);
-                }
-                if (positions[mid.@"0"][0] != unset_position) {
-                    const pos = this_pos - positions[mid.@"0"] + this_pos;
-                    try setOrCheckAndPropagate(instrs, positions, mid.@"1", pos);
-                }
-            },
-            .extend => |ext| {
-                if (positions[ext.@"0"][0] != unset_position) {
-                    const pos = (this_pos + positions[ext.@"0"]) / @as(Vec2, @splat(2));
-                    try setOrCheckAndPropagate(instrs, positions, ext.@"1", pos);
-                }
-                if (positions[ext.@"1"][0] != unset_position) {
-                    const pos = positions[ext.@"1"] - this_pos + positions[ext.@"1"];
-                    try setOrCheckAndPropagate(instrs, positions, ext.@"0", pos);
-                }
+                var terms = try terms_alloc.alloc(Term, 3);
+                terms[0] = .{
+                    .factor = 1,
+                    .variable = remap_id(mid.a, x_id, last_id),
+                };
+                terms[1] = .{
+                    .factor = 1,
+                    .variable = remap_id(mid.b, x_id, last_id),
+                };
+                terms[2] = .{
+                    .factor = -2,
+                    .variable = remap_id(mid.between, x_id, last_id),
+                };
+                equations[i] = Equation.new(terms, @splat(0));
             },
         }
     }
-}
 
-fn setOrCheckAndPropagate(instrs: *const InstrsB, positions: []Vec2, id: usize, pos: Vec2) !void {
-    if (positions[id][0] == unset_position) {
-        positions[id] = pos;
-        try propagate(instrs, positions, id);
-    } else if (@reduce(.Or, positions[id] != pos)) {
-        return error.Overdetermined;
+    const new_eqs_arena = try gaussian_elimination(equations);
+    defer new_eqs_arena.deinit();
+
+    var result: ?Vec2 = null;
+    for (0..equations.len) |i| {
+        const rev_i = equations.len - i - 1;
+        const eq = equations[rev_i];
+        if (eq.terms.len == 1 and eq.terms[0].variable == last_id) {
+            result = @intCast(Equation.extract_var(&eq));
+        }
+    }
+    if (result) |res| {
+        return ctx.gpa.print("{any},{any}", .{ res[0], res[1] });
+    } else {
+        return error.Indeterminate;
     }
 }
 
-const no_instrs = std.ArrayList(InstrB).empty;
+fn remap_id(id: usize, x_id: usize, last_id: usize) usize {
+    if (id == x_id) {
+        return last_id;
+    } else if (id > x_id) {
+        return id - 1;
+    } else {
+        return id;
+    }
+}
 
 const InstrB = union(enum) {
-    rel: struct { Vec2, usize },
-    mid: struct { usize, usize },
-    extend: struct { usize, usize },
+    abs: struct { v: usize, pos: Vec2 },
+    rel: struct { from: usize, to: usize, offset: Vec2 },
+    mid: struct { between: usize, a: usize, b: usize },
 };
 
-const InstrsB = std.ArrayList(std.ArrayList(InstrB));
+fn parseInputB(ctx: shared.Ctx) !struct { std.StringHashMap(usize), std.ArrayList(InstrB) } {
+    var names = std.StringHashMap(usize).init(ctx.gpa);
+    errdefer names.deinit();
+    var instrs = try std.ArrayList(InstrB).initCapacity(ctx.gpa, 10);
+    errdefer instrs.deinit(ctx.gpa);
 
-fn parseInputB(ctx: shared.Ctx) !struct { std.StringHashMap(usize), InstrsB, std.ArrayList(Vec2) } {
-    // ...
-}
-
-fn deinitInstrs(instrs: *InstrsB, gpa: std.mem.Allocator) void {
-    for (0..instrs.items.len) |i| {
-        instrs.items[i].deinit(gpa);
+    var lines = std.mem.tokenizeAny(u8, ctx.input, "\r\n");
+    while (lines.next()) |line| {
+        const name_end = std.mem.findScalar(u8, line, ' ') orelse {
+            return error.InvalidFormat;
+        };
+        const id = try getOrInsertNameB(&names, line[0..name_end]);
+        if (std.mem.find(u8, line, "at")) |at_pos| {
+            const pos = try parseVec2(line[(at_pos + 3)..]);
+            try instrs.append(ctx.gpa, .{ .abs = .{
+                .pos = pos,
+                .v = id,
+            } });
+        } else if (std.mem.find(u8, line, "from")) |from_pos| {
+            const is_pos = std.mem.find(u8, line, "is") orelse {
+                return error.InvalidFormat;
+            };
+            const from = try getOrInsertNameB(&names, line[(from_pos + 5)..]);
+            const offset = try parseVec2(line[(is_pos + 3)..(from_pos - 1)]);
+            try instrs.append(ctx.gpa, .{ .rel = .{
+                .from = from,
+                .offset = offset,
+                .to = id,
+            } });
+        } else if (std.mem.find(u8, line, "between")) |between_pos| {
+            const and_pos = std.mem.find(u8, line, "and") orelse {
+                return error.InvalidFormat;
+            };
+            const a_id = try getOrInsertNameB(&names, line[(between_pos + 8)..(and_pos - 1)]);
+            const b_id = try getOrInsertNameB(&names, line[(and_pos + 4)..]);
+            try instrs.append(ctx.gpa, .{ .mid = .{
+                .a = a_id,
+                .b = b_id,
+                .between = id,
+            } });
+        } else return error.InvalidFormat;
     }
-    instrs.deinit(gpa);
+
+    return .{ names, instrs };
 }
 
 fn getOrInsertName(names: *std.StringHashMap(usize), name: []const u8, new_id: usize) !usize {
+    const existing = try names.getOrPut(name);
+    if (existing.found_existing) {
+        return existing.value_ptr.*;
+    } else {
+        existing.value_ptr.* = new_id;
+        return new_id;
+    }
+}
+
+fn getOrInsertNameB(names: *std.StringHashMap(usize), name: []const u8) !usize {
+    const new_id = names.count();
     const existing = try names.getOrPut(name);
     if (existing.found_existing) {
         return existing.value_ptr.*;
@@ -204,22 +268,22 @@ test "d7a" {
 }
 
 test "d7b" {
-    // try shared.expectTaskStr(d7b, "-10,-10",
-    //     \\A is at 0,0
-    //     \\A is +10,+10 from X
-    // );
-    // try shared.expectTaskStr(d7b, "4,0",
-    //     \\A is at 0,0
-    //     \\B is at 2,0
-    //     \\B is between A and X
-    // );
-    // try shared.expectTaskStr(d7b, "2,0",
-    //     \\X is between D and B
-    //     \\X is between A and B
-    //     \\X is between A and C
-    //     \\D is at 0,0
-    //     \\C is at 4,0
-    // );
+    try shared.expectTaskStr(d7b, "-10,-10",
+        \\A is at 0,0
+        \\A is +10,+10 from X
+    );
+    try shared.expectTaskStr(d7b, "4,0",
+        \\A is at 0,0
+        \\B is at 2,0
+        \\B is between A and X
+    );
+    try shared.expectTaskStr(d7b, "2,0",
+        \\X is between D and B
+        \\X is between A and B
+        \\X is between A and C
+        \\D is at 0,0
+        \\C is at 4,0
+    );
 }
 
 fn gaussian_elimination(eqs: []Equation) !std.heap.ArenaAllocator {
@@ -247,7 +311,7 @@ fn gaussian_elimination(eqs: []Equation) !std.heap.ArenaAllocator {
             const gcd = std.math.gcd(i_factor, j_factor);
             const sign: i64 = -std.math.sign(j_pivot.factor) * std.math.sign(pivot.factor);
             std.debug.assert(sign != 0);
-            eqs[j] = try Equation.merge(eqs[i], @as(i64, @intCast(gcd / j_factor)) * sign, eqs[j], @as(i64, @intCast(gcd / i_factor)), alloc);
+            eqs[j] = try Equation.merge(eqs[i], @as(i64, @intCast(j_factor / gcd)) * sign, eqs[j], @as(i64, @intCast(i_factor / gcd)), alloc);
         }
         std.sort.insertion(Equation, eqs, {}, Equation.ordering);
     }
@@ -302,9 +366,19 @@ const Equation = struct {
                 b_i += 1;
             }
         }
-        @memcpy(merged[merged_i..][0..(a.terms.len - a_i)], a.terms[a_i..]);
+        for (a.terms[a_i..], 0..) |term, i| {
+            merged[merged_i + i] = .{
+                .variable = term.variable,
+                .factor = term.factor * a_fac,
+            };
+        }
         merged_i += a.terms.len - a_i;
-        @memcpy(merged[merged_i..][0..(b.terms.len - b_i)], b.terms[b_i..]);
+        for (b.terms[b_i..], 0..) |term, i| {
+            merged[merged_i + i] = .{
+                .variable = term.variable,
+                .factor = term.factor * b_fac,
+            };
+        }
         merged_i += b.terms.len - b_i;
         return .{
             .terms = merged[0..merged_i],
@@ -345,7 +419,7 @@ const Equation = struct {
         return;
     }
 
-    pub fn extract_var(self: *Equation) @Vector(2, i64) {
+    pub fn extract_var(self: *const Equation) @Vector(2, i64) {
         std.debug.assert(self.terms.len == 1);
         return @divExact(self.rhs, @as(@Vector(2, i64), @splat(self.terms[0].factor)));
     }
