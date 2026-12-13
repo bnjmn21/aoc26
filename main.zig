@@ -47,6 +47,8 @@ pub fn main(init: std.process.Init) !u8 {
         .@"7b" = d7.d7b,
         .@"8a" = d8.d8a,
         .@"8b" = d8.d8b,
+        .@"9a" = d9.d9a,
+        .@"9b" = d9.d9b,
     };
     return try run_task(
         &.{ .gpa = init.gpa, .input = input },
