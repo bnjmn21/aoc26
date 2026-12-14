@@ -23,40 +23,86 @@ pub fn d9b(ctx: shared.Ctx) anyerror!u64 {
         @intCast(first_i % board.width),
         @intCast(first_i / board.width),
     };
-    return (try bRecursion(&board, first_pos, target_size, ctx.gpa)) orelse return error.InvalidBoard;
+
+    var modified = try Modified.init(ctx.gpa);
+    defer modified.deinit();
+    var propagation_queue = std.ArrayList(Vec2).empty;
+    defer propagation_queue.deinit(ctx.gpa);
+    return (try bRecursion(&board, first_pos, target_size, &modified, &propagation_queue, ctx.gpa)) orelse return error.InvalidBoard;
 }
 
-fn bRecursion(board: *const Board, pos: Vec2, target_size: usize, gpa: std.mem.Allocator) !?u64 {
+fn bRecursion(board: *Board, pos: Vec2, target_size: usize, modified: *Modified, propagation_queue: *std.ArrayList(Vec2), gpa: std.mem.Allocator) !?u64 {
     const tn = board.get(pos + Vec2{ 0, -1 });
     const te = board.get(pos + Vec2{ 1, 0 });
     const ts = board.get(pos + Vec2{ 0, 1 });
     const tw = board.get(pos + Vec2{ -1, 0 });
+    modified.deepen();
     for ([_]Trace{ .ns, .ew, .se, .sw, .ne, .nw }) |t| {
+        modified.revert(board);
+        modified.deepen();
         if (tn != .none and canConnect(t, .n) != canConnect(tn, .s)) continue;
         if (te != .none and canConnect(t, .e) != canConnect(te, .w)) continue;
         if (ts != .none and canConnect(t, .s) != canConnect(ts, .n)) continue;
         if (tw != .none and canConnect(t, .w) != canConnect(tw, .e)) continue;
 
-        var b = try board.clone(gpa);
-        defer b.deinit(gpa);
-        b.inner[b.pos_to_i(pos)] = t;
-        b.propagate(pos + Vec2{ 0, -1 }, gpa) catch continue;
-        b.propagate(pos + Vec2{ 1, 0 }, gpa) catch continue;
-        b.propagate(pos + Vec2{ 0, 1 }, gpa) catch continue;
-        b.propagate(pos + Vec2{ -1, 0 }, gpa) catch continue;
-        switch (try b.loopSize(pos)) {
+        const i = board.pos_to_i(pos);
+        try modified.mark(i);
+        board.inner[i] = t;
+        board.propagateMarkModified(pos + Vec2{ 0, -1 }, modified, propagation_queue, gpa) catch continue;
+        board.propagateMarkModified(pos + Vec2{ 1, 0 }, modified, propagation_queue, gpa) catch continue;
+        board.propagateMarkModified(pos + Vec2{ 0, 1 }, modified, propagation_queue, gpa) catch continue;
+        board.propagateMarkModified(pos + Vec2{ -1, 0 }, modified, propagation_queue, gpa) catch continue;
+        switch (try board.loopSize(pos)) {
             .ok => |size| if (size == target_size) {
-                return b.print_time();
+                return board.print_time();
             },
             .none => |next_pos| {
-                if (try bRecursion(&b, next_pos, target_size, gpa)) |result| {
+                if (try bRecursion(board, next_pos, target_size, modified, propagation_queue, gpa)) |result| {
                     return result;
                 }
             },
         }
     }
+    modified.revert(board);
     return null;
 }
+
+const Modified = struct {
+    inner: std.ArrayList(struct { usize, usize }),
+    gpa: std.mem.Allocator,
+    depth: usize,
+
+    pub fn init(gpa: std.mem.Allocator) !Modified {
+        return .{
+            .inner = try std.ArrayList(struct { usize, usize }).initCapacity(gpa, 10),
+            .gpa = gpa,
+            .depth = 0,
+        };
+    }
+
+    pub fn deinit(modified: *Modified) void {
+        modified.inner.deinit(modified.gpa);
+    }
+
+    pub fn mark(modified: *Modified, i: usize) !void {
+        try modified.inner.append(modified.gpa, .{ modified.depth, i });
+    }
+
+    pub fn deepen(modified: *Modified) void {
+        modified.depth += 1;
+    }
+
+    pub fn revert(modified: *Modified, board: *Board) void {
+        while (modified.inner.last()) |mod| {
+            if (modified.depth != mod.@"0") {
+                break;
+            }
+            board.inner[mod.@"1"] = .none;
+            _ = modified.inner.pop();
+        }
+        modified.depth -= 1;
+    }
+};
 
 const Board = struct {
     inner: []Trace,
@@ -102,6 +148,40 @@ const Board = struct {
             }
             const trace = possible_trace orelse return error.Overdetermined;
             board.inner[board.pos_to_i(pos)] = trace;
+            if (tn == .none) try queue.append(gpa, pos + Vec2{ 0, -1 });
+            if (te == .none) try queue.append(gpa, pos + Vec2{ 1, 0 });
+            if (ts == .none) try queue.append(gpa, pos + Vec2{ 0, 1 });
+            if (tw == .none) try queue.append(gpa, pos + Vec2{ -1, 0 });
+        }
+    }
+
+    pub fn propagateMarkModified(board: *Board, start_pos: Vec2, modified: *Modified, queue: *std.ArrayList(Vec2), gpa: std.mem.Allocator) !void {
+        if (board.get(start_pos) != .none) {
+            return;
+        }
+        queue.clearRetainingCapacity();
+        try queue.append(gpa, start_pos);
+        queue: while (queue.pop()) |pos| {
+            const tn = board.get(pos + Vec2{ 0, -1 });
+            const te = board.get(pos + Vec2{ 1, 0 });
+            const ts = board.get(pos + Vec2{ 0, 1 });
+            const tw = board.get(pos + Vec2{ -1, 0 });
+            var possible_trace: ?Trace = null;
+            for ([_]Trace{ .ns, .ew, .se, .sw, .ne, .nw }) |t| {
+                if (tn != .none and canConnect(t, .n) != canConnect(tn, .s)) continue;
+                if (te != .none and canConnect(t, .e) != canConnect(te, .w)) continue;
+                if (ts != .none and canConnect(t, .s) != canConnect(ts, .n)) continue;
+                if (tw != .none and canConnect(t, .w) != canConnect(tw, .e)) continue;
+
+                if (possible_trace != null) {
+                    continue :queue;
+                }
+                possible_trace = t;
+            }
+            const trace = possible_trace orelse return error.Overdetermined;
+            const i = board.pos_to_i(pos);
+            try modified.mark(i);
+            board.inner[i] = trace;
             if (tn == .none) try queue.append(gpa, pos + Vec2{ 0, -1 });
             if (te == .none) try queue.append(gpa, pos + Vec2{ 1, 0 });
             if (ts == .none) try queue.append(gpa, pos + Vec2{ 0, 1 });
